@@ -7,78 +7,115 @@ load_dotenv()
 async def connection():
     try:
         con = await asyncpg.connect(
-            user = "postgres",
-            database = "taskmanager2_db",
-            host = "localhost",
-            password = os.getenv("password_db"),
-            port = 5432
+            user="postgres",
+            database="taskmanager2_db",
+            host="localhost",
+            password=os.getenv("password_db"),
+            port=5432
         )
         return con
     except Exception as error:
         print(f"Error in connection: {error}")
 
-async def create_table():
+async def create_tables():
+    con = await connection()
     try:
-        con = await connection()
         await con.execute("""
-                          CREATE TABLE IF NOT EXISTS Task(
-                              id serial primary key,
-                              title varchar(100),
-                              caption text,
-                              created_at timestamp default now(),
-                              is_active boolean default false
-                          )
-                          """)
+            CREATE TABLE IF NOT EXISTS Users(
+                id serial primary key,
+                username varchar(50) unique not null,
+                password text not null
+            )
+        """)
+        await con.execute("""
+            CREATE TABLE IF NOT EXISTS Task(
+                id serial primary key,
+                user_id int references Users(id) on delete cascade,
+                title varchar(100),
+                caption text,
+                created_at timestamp default now(),
+                is_active boolean default false
+            )
+        """)
+    finally:
+        if con:
+            await con.close()
+
+async def register_user(username: str, password: str):
+    con = await connection()
+    try:
+        await con.execute(
+            "INSERT INTO Users(username, password) VALUES($1, $2)",
+            username, password
+        )
         return True
     except Exception as error:
-        print(f"Error in create table: {error}")
+        print(f"Error in register (maybe username exists): {error}")
+        return False
     finally:
-        await con.close()
+        if con:
+            await con.close()
 
-async def create_task(title: str, caption: str):
+async def login_user(username: str, password: str):
+    con = await connection()
     try:
-        con = await connection()
+        user = await con.fetchrow(
+            "SELECT id FROM Users WHERE username = $1 AND password = $2",
+            username, password
+        )
+        return user['id'] if user else None
+    finally:
+        if con:
+            await con.close()
+
+async def create_task(user_id: int, title: str, caption: str):
+    con = await connection()
+    try:
         await con.execute(
-            """INSERT INTO Task(title, caption) VALUES($1, $2)""",
-            title, caption
+            """INSERT INTO Task(user_id, title, caption) VALUES($1, $2, $3)""",
+            user_id, title, caption
         )
         return True
     except Exception as error:
         print(f"Error in create task: {error}")
         return False
     finally:
-        await con.close()
-        
-async def show():
+        if con:
+            await con.close()
+
+async def show(user_id: int):
+    con = await connection()
     try:
-        con = await connection()
-        task = await con.fetch("""
-                               select * from Task
-                               """)
-        return task 
+        tasks = await con.fetch(
+            """SELECT * FROM Task WHERE user_id = $1 ORDER BY id""",
+            user_id
+        )
+        return tasks
     except Exception as error:
         print(f"Error in show: {error}")
     finally:
-        await con.close()
-            
-async def search_task(id):
+        if con:
+            await con.close()
+
+async def search_task(id: int, user_id: int):
+    con = await connection()
     try:
-        con = await connection()
         task = await con.fetchrow(
-                """SELECT * FROM task WHERE id = $1;""",
-                id,
-            )
+            """SELECT * FROM Task WHERE id = $1 AND user_id = $2;""",
+            id, user_id
+        )
         return task
     except Exception as error:
         print(f"Error in get task by id: {error}")
         return None
     finally:
-        await con.close()
+        if con:
+            await con.close()
 
-async def update(id: int, title: str, caption: str, status: str):
+async def update(id: int, user_id: int, title: str, caption: str, status: str):
+    con = await connection()
     try:
-        con = await connection()
-        task = await search_task(id)  
+        task = await search_task(id, user_id)
         if not task:
             print("Task not found")
             return False
@@ -91,25 +128,34 @@ async def update(id: int, title: str, caption: str, status: str):
             is_active = task['is_active']
         else:
             is_active = status.lower() in ("true", "1", "yes", "да")
-            
-        await con.execute("""
-                          update task
-                          set title = $1, caption = $2, is_active = $3 
-                          where id = $4""", title, caption, is_active, id)
+
+        await con.execute(
+            """
+            UPDATE Task
+            SET title = $1, caption = $2, is_active = $3 
+            WHERE id = $4 AND user_id = $5
+            """,
+            title, caption, is_active, id, user_id
+        )
         return True
     except Exception as error:
         print(f"Error in update: {error}")
         return False
     finally:
-        await con.close()
+        if con:
+            await con.close()
 
-async def delete(id):
+async def delete(id: int, user_id: int):
+    con = await connection()
     try:
-        con = await connection()
-        await con.execute("""DELETE FROM Task WHERE id = $1;""", id)  # В asyncpg используется $1 вместо %s
+        await con.execute(
+            """DELETE FROM Task WHERE id = $1 AND user_id = $2;""",
+            id, user_id
+        )
         return True
     except Exception as error:
         print(f"Error in delete: {error}")
         return False
     finally:
-        await con.close()
+        if con:
+            await con.close()
